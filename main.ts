@@ -1,9 +1,10 @@
 // Rubik's Cube solver for make.fun's rubiks-cube-solver-01 (Node 22, plain JavaScript, no dependencies).
 //
-// Search: IDA* toward the optimal solution in the half-turn metric. The heuristic is the max over the three axes of the
-// exact phase-1 distance (twist x flip x UD-slice, the subgroup <U,D,R2,L2,F2,B2>), held in a table reduced by the 16
-// symmetries that keep the UD axis, built at start-up. A two-phase search gives a solution first, so every cube is
-// answered even when the optimal search runs out of budget. Budgets count nodes, never the clock, so two runs agree.
+// Search: a complete two-phase search (phase 1 to the subgroup <U,D,R2,L2,F2,B2>, phase 2 within it) in six views of
+// the cube, each phase-1 length in turn, lowering the target by one at every solution found, so it ends at a proven
+// optimum when its budget lets it. Tables (built at start-up, about 2 s): the phase-1 distance over twist x flip x
+// UD-slice and the corner distance over corner permutation x twist, both reduced by the 16 symmetries that keep the
+// UD axis, and two exact phase-2 tables. Budgets count search nodes, never the clock, so two runs write the same bytes.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -433,8 +434,8 @@ const AX1 = Uint8Array.from(AXIS_MOVE[1]), AX2 = Uint8Array.from(AXIS_MOVE[2]);
 const MOVE_CONJ_T = Uint8Array.from(MOVE_CONJ.flat());
 // SYM_MUL[s * 16 + t]: the symmetry s t (conjugating by s, then by t).
 const SYM_MUL = Uint8Array.from(SYM.flatMap((a) => SYM.map((b) => SYM.findIndex((c) => same(c, mul(a, b))))));
-// A cube's search, resumable: it stops when its node budget runs out and later carries on from the phase-1 depth and
-// view it was in (that one view's tree at that depth is searched again from its start).
+// A cube's search, resumable: it stops when its node budget runs out and later carries on at the very node it stopped
+// at (the phase-1 depth, the view and the path back down to that node are kept).
 function prepare(cube) {
   const views = [];
   for (const inverse of [false, true]) for (let axis = 0; axis < 3; axis++) {

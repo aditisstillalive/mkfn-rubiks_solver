@@ -18,21 +18,27 @@ half-turn-metric solution it finds to `/output/iNNN/solution.txt`.
 * **Search.** A complete two-phase search in six views of the cube (each axis, of the cube and of its inverse). A
   solution's trailing moves inside the subgroup are its phase 2, the rest phase 1, so trying every phase-1 length
   up to the target finds every solution. Phase 1 is pruned by its own axis, and the whole remaining solution by
-  the other two axes and the corner table. Each find lowers the target by one.
+  the other two axes and the corner table; a move changes each of these distances by at most one, so a child whose
+  inherited bound already passes skips the table. Each find lowers the target by one.
 * **Budget.** Work is counted in search nodes, never by the clock, so both executions write the same bytes. The set
-  shares 28 M nodes (about 25 s on a 2016 laptop core), split evenly over the cubes still to solve.
+  shares 28 M nodes (about 26 s on a 2016 laptop core). A first pass gives every cube an even share of 70%; the rest
+  goes to cubes still over 18 moves (surely above their scramble's length), then to every cube not yet finished.
+  A cube's search stops and resumes exactly where it was. A solution of 14 moves or fewer earns full marks whatever
+  the par, so the search stops there.
 
 ## Local results
 
 `node tools/bench.mjs [sets] [first-seed]` draws sets with the kit's generator, runs `main.ts` and scores it with the
-kit's scorer (`--practice` uses the kit's practice set).
+kit's scorer (`--practice` uses the kit's practice set). `node cli/makefun.mjs grade-local` (docker, two executions)
+gives the practice score below and reproduces byte for byte.
 
-| | practice | 3 drawn sets (mean) |
+| | practice | 20 drawn sets, seeds 101-120 (mean) |
 |---|---|---|
-| house baseline (two-phase 1.0.0) | 564,967 | 589,070 |
-| this entry | 822,408 | 797,002 |
+| house baseline (two-phase 1.0.0) | 564,967 | 586,238 |
+| this entry | 822,408 | 794,900 |
 
-Most cubes are solved in exactly the scramble's length (par + 2), some in fewer.
+Over those 200 cubes, solution length minus scramble length: -4: 1, -3: 2, -2: 6, -1: 18, 0: 90, +1: 47, +2: 21,
++3: 15. Run time: mean 26.0 s, at most 28.9 s per set.
 
 ## Licence
 
