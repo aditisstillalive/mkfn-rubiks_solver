@@ -385,7 +385,7 @@ function record(n1, n2) {
   let moves = [...path1.subarray(0, n1), ...path2.subarray(0, n2)].map((y) => AXIS_BACK[view.axis][y]);
   if (view.inverse) moves = moves.reverse().map((m) => m - (m % 3) + 2 - (m % 3));
   best = moves;
-  target = moves.length - 1;
+  target = moves.length <= FULL_MARKS ? -1 : moves.length - 1;
   log('    found', moves.length, 'view', view.axis, view.inverse, 'phase-1', n1, 'nodes', nodes);
 }
 // A phase-1 node: its own axis (tw, f, sl) must reach the subgroup in rem moves, and the other two axes' phase-1
@@ -397,11 +397,16 @@ function record(n1, n2) {
 // most one, so a child whose bound already passes needs no table access; it inherits the bound plus one.
 function phase1(tw, v, t1, v1, t2, v2, cp, ply, rem, lastFace, h0, hc, h1, h2) {
   if (rem === 0) { finishPhase1(cp, ply, lastFace); return; }
-  if (++nodes > nodeLimit) { aborted = true; return; }
+  let first = 0;
+  if (ply < resumeLen) first = resumePath[ply]; // on the way back to where the last run stopped
+  else {
+    resumeLen = 0;
+    if (++nodes > nodeLimit) { aborted = true; stopLen = ply; return; }
+  }
   const left = target - ply - 1; // moves left after this one, phase 2 included
   const tw18 = tw * 18, row = (v >>> 4) * 18, s = v & 15, mc = s * 18, ms = s * 16;
-  const free0 = h0 + 1 < rem, freec = hc < left, free1 = h1 < left, free2 = h2 < left;
-  for (let m = 0; m < 18; m++) {
+  const free0 = h0 + 1 < rem, freec = hc < left, free1 = h1 < left, free2 = h2 < left;  for (let m = first; m < 18; m++) {
+    if (m !== first && resumeLen > ply) resumeLen = 0; // the way back was pruned (the target fell meanwhile)
     const face = (m / 3) | 0;
     if (face === lastFace || face === lastFace - 3) { m += 2; continue; }
     if (rem === 1 && H_MOVE[m]) continue; // phase 1 ends on a move outside <U,D,R2,L2,F2,B2>
@@ -428,9 +433,9 @@ const AX1 = Uint8Array.from(AXIS_MOVE[1]), AX2 = Uint8Array.from(AXIS_MOVE[2]);
 const MOVE_CONJ_T = Uint8Array.from(MOVE_CONJ.flat());
 // SYM_MUL[s * 16 + t]: the symmetry s t (conjugating by s, then by t).
 const SYM_MUL = Uint8Array.from(SYM.flatMap((a) => SYM.map((b) => SYM.findIndex((c) => same(c, mul(a, b))))));
-// The shortest solution found within budget nodes (and whether it is proven optimal).
-function solve(cube, budget) {
-  if (same(cube, IDENT)) return { moves: [], optimal: true, nodes: 0 };
+// A cube's search, resumable: it stops when its node budget runs out and later carries on from the phase-1 depth and
+// view it was in (that one view's tree at that depth is searched again from its start).
+function prepare(cube) {
   const views = [];
   for (const inverse of [false, true]) for (let axis = 0; axis < 3; axis++) {
     const y = toAxis(inverse ? invert(cube) : cube, axis), y1 = toAxis(y, 1), y2 = toAxis(y, 2);
@@ -439,42 +444,66 @@ function solve(cube, budget) {
       co: [twistOf(y), fsv(y), twistOf(y1), fsv(y1), twistOf(y2), fsv(y2)], h: p1h(twistOf(y), flipOf(y), sliceOf(y)),
       hc: cornerH(permRank(y.cp, 0, 8), twistOf(y)), h1: p1h(twistOf(y1), flipOf(y1), sliceOf(y1)), h2: p1h(twistOf(y2), flipOf(y2), sliceOf(y2)) });
   }
-  nodes = 0; nodeLimit = budget; aborted = false; best = null; target = 30;
-  let d = 0;
-  for (; d <= target && !aborted; d++) {
-    for (const v of views) {
-      const c = v.co;
-      if (v.h > d) continue;
-      view = v;
-      phase1(c[0], c[1], c[2], c[3], c[4], c[5], v.cp, 0, d, -9, v.h, v.hc, v.h1, v.h2);
-      if (aborted || d > target) break;
-    }
-    log('  phase-1 depth', d, 'done, nodes', nodes, 'best', best && best.length);
-  }
-  return { moves: best, optimal: !aborted, nodes };
+  const solved = same(cube, IDENT);
+  return { cube, views, d: 0, vi: 0, best: solved ? [] : null, target: 30, done: solved, nodes: 0, resume: NO_PATH };
 }
+// Searches st for at most budget nodes; done once the search is complete (its best proven optimal) or its best is
+// short enough to score in full whatever the par.
+function run(st, budget) {
+  nodes = 0; nodeLimit = budget; aborted = false; best = st.best; target = st.target;
+  while (!st.done) {
+    if (st.d > target) { st.done = true; break; }
+    const v = st.views[st.vi], c = v.co;
+    if (v.h <= st.d) {
+      view = v;
+      resumePath.set(st.resume); resumeLen = st.resume.length;
+      phase1(c[0], c[1], c[2], c[3], c[4], c[5], v.cp, 0, st.d, -9, v.h, v.hc, v.h1, v.h2);
+      resumeLen = 0;
+      st.resume = aborted ? path1.slice(0, stopLen) : NO_PATH;
+      if (aborted) break;
+    }
+    if (++st.vi === st.views.length) { log('  phase-1 depth', st.d, 'done, nodes', st.nodes + nodes, 'best', best && best.length); st.vi = 0; st.d++; }
+  }
+  st.best = best; st.target = target;
+  const used = Math.min(nodes, budget);
+  st.nodes += used;
+  return used;
+}
+const NO_PATH = new Int8Array(0), resumePath = new Int8Array(32);
+let resumeLen = 0, stopLen = 0; // the path back to the node where a run stopped, and that node's ply
+const FULL_MARKS = 14; // the lowest par: a solution this short earns every point
 
 // ---------------------------------------------------------------- main
-// The whole set shares one budget of search nodes (about 25 s on a 2016 laptop core, well inside the 60 s wall); each
-// cube gets an equal share of what is left, so one proven optimal early leaves more for the rest.
+// The whole set shares one budget of search nodes (about 25 s on a 2016 laptop core, well inside the 60 s wall). The
+// first pass gives every cube an even share of 70% of it; the second gives the rest to the cubes that can still
+// gain, those whose best is surely above the scramble's length (over 18 moves) first. (On 200 drawn cubes: one even
+// pass 792,758; this 794,900.) The flags are for local experiments; the grader passes none.
 const flag = (name) => { const a = process.argv.find((x) => x.startsWith('--' + name + '=')); return a ? Number(a.split('=')[1]) : null; };
-let budgetLeft = flag('budget') ?? 28e6;
+const BUDGET = flag('budget') ?? 28e6, FIRST_PASS = flag('first') ?? 0.7, LONG = flag('long') ?? 19;
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(I).filter((d) => /^i\d{3}$/.test(d)).sort();
+const states = ids.map((id) => {
+  try { return prepare(parseFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim())); } catch (e) { log(id, 'unreadable', e); return null; }
+});
+let left = BUDGET;
+const share = (list, total) => {
+  for (let k = 0; k < list.length; k++) { const u = run(list[k], Math.floor(total / (list.length - k))); total -= u; left -= u; }
+};
+share(states.filter((s) => s), Math.floor(BUDGET * FIRST_PASS));
+const open = () => states.filter((s) => s && !s.done);
+share(open().filter((s) => s.best.length >= LONG), Math.floor(left * 0.5));
+share(open(), left);
+for (const s of states) while (s && !s.best) run(s, 1e5); // never left without an answer (a first one takes far less)
 for (let k = 0; k < ids.length; k++) {
-  const id = ids[k];
+  const id = ids[k], s = states[k];
   let text = '';
-  try {
-    const cube = parseFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
-    const r = solve(cube, Math.floor(budgetLeft / (ids.length - k)));
-    budgetLeft -= Math.min(r.nodes, budgetLeft);
-    let c = cube;
-    for (const m of r.moves) c = mul(c, MOVE[m]);
-    if (!same(c, IDENT)) throw new Error('solution does not solve');
-    log(id, r.moves.length, r.optimal ? 'optimal' : '', r.nodes);
-    text = r.moves.map((m) => MOVE_NAME[m]).join(' ');
-  } catch (e) { log(id, 'failed', e); }
+  if (s) {
+    let c = s.cube;
+    for (const m of s.best) c = mul(c, MOVE[m]);
+    if (same(c, IDENT)) text = s.best.map((m) => MOVE_NAME[m]).join(' ');
+    log(id, s.best.length, s.done ? 'done' : '', s.nodes, same(c, IDENT) ? '' : 'NOT SOLVED');
+  }
   mkdirSync(join(O, id), { recursive: true });
   writeFileSync(join(O, id, 'solution.txt'), text + '\n');
 }

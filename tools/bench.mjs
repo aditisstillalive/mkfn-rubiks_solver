@@ -11,7 +11,7 @@ const ROOT = new URL('..', import.meta.url).pathname;
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const practice = process.argv.includes('--practice');
 const sets = practice ? 1 : Number(args[0] ?? 3), first = Number(args[1] ?? 1);
-const work = join(tmpdir(), 'rubiks-bench');
+const work = join(tmpdir(), 'rubiks-bench-' + process.pid);
 const run = (file, env, extra = []) => execFileSync('node', [file, ...extra], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
 const botArgs = (process.env.BENCH_ARGS ?? '').split(' ').filter(Boolean); // e.g. "--budget=2e7 --debug"
 let total = 0;
