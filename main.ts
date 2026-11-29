@@ -150,7 +150,7 @@ const FS_CLASS = new Uint32Array(N_FS).fill(0xffffffff);
 const FS_REP = [];
 const FS_STAB = []; // per class: bitmask of the symmetries fixing its representative
 {
-  const c = blank();
+  const c = blank(), y = blank();
   for (let raw = 0; raw < N_FS; raw++) {
     if (FS_CLASS[raw] !== 0xffffffff) continue;
     const cls = FS_REP.length;
@@ -158,7 +158,13 @@ const FS_STAB = []; // per class: bitmask of the symmetries fixing its represent
     setSlice(c, (raw / N_FLIP) | 0); setFlip(c, raw % N_FLIP);
     let stab = 0;
     for (let s = 0; s < 16; s++) {
-      const y = conj(c, s), r2 = sliceOf(y) * N_FLIP + flipOf(y);
+      // The edges of s^-1 c s, written out: (a b).ep[i] = a.ep[b.ep[i]], (a b).eo[i] = a.eo[b.ep[i]] + b.eo[i].
+      const si = SYM[SYM_INV[s]], ss = SYM[s];
+      for (let i = 0; i < 12; i++) {
+        const j = ss.ep[i], k = c.ep[j];
+        y.ep[i] = si.ep[k]; y.eo[i] = (si.eo[k] + c.eo[j] + ss.eo[i]) & 1;
+      }
+      const r2 = sliceOf(y) * N_FLIP + flipOf(y);
       if (r2 === raw) stab |= 1 << s;
       // y = s^-1 rep s, so rep = s y s^-1 = conj(y, s^-1).
       if (FS_CLASS[r2] === 0xffffffff) FS_CLASS[r2] = (cls << 4) | SYM_INV[s];
@@ -177,42 +183,42 @@ for (let cls = 0; cls < N_CLASS; cls++) {
 log('coordinates ready', N_CLASS);
 
 // The phase-1 pruning table: exact distance to <U,D,R2,L2,F2,B2> up to P1_EXACT, P1_EXACT + 1 beyond.
-const P1_EXACT = 9;
+const P1_EXACT = 8; // 9 costs ~4 s more to build and saves under a tenth of the nodes
 const UNSEEN = P1_EXACT + 1;
 const P1 = new Uint8Array(N_P1).fill(UNSEEN);
-{
-  // Breadth first from the solved class, a frontier list a level; the last level (P1_EXACT) is only marked.
+// Breadth first over (symmetry class, twist) from the solved entry, a frontier list a level, up to depth last (whose
+// entries are only marked). A class fixed by some symmetries gets every twist those symmetries make equal.
+function symBfs(table, nClass, repMove, stabOf, solvedV, last, unseen) {
   let front = new Uint32Array(1), nFront = 1, next = new Uint32Array(16), nNext = 0;
   const push = (j, d) => {
-    P1[j] = d;
-    if (d === P1_EXACT) return;
+    table[j] = d;
+    if (d === last) return;
     if (nNext === next.length) { const g = new Uint32Array(next.length * 4); g.set(next); next = g; }
     next[nNext++] = j;
   };
-  const sc = FS_CLASS[sliceOf(IDENT) * N_FLIP + flipOf(IDENT)];
-  front[0] = (sc >>> 4) * N_TWIST + TWIST_CONJ[twistOf(IDENT) * 16 + (sc & 15)];
-  P1[front[0]] = 0;
-  for (let d = 0; d < P1_EXACT; d++) {
+  front[0] = (solvedV >>> 4) * N_TWIST + TWIST_CONJ[twistOf(IDENT) * 16 + (solvedV & 15)];
+  table[front[0]] = 0;
+  for (let d = 0; d < last && nFront > 0; d++) {
     nNext = 0;
     if (nFront > 1 << 16) front.subarray(0, nFront).sort(); // memory order: far fewer cache misses
     for (let k = 0; k < nFront; k++) {
       const idx = front[k], cls = (idx / N_TWIST) | 0, t = idx - cls * N_TWIST;
       for (let m = 0; m < 18; m++) {
-        const v = FS_REP_MOVE[cls * 18 + m], c2 = v >>> 4;
+        const v = repMove[cls * 18 + m], c2 = v >>> 4;
         const t2 = TWIST_CONJ[TWIST_MOVE[t * 18 + m] * 16 + (v & 15)], j = c2 * N_TWIST + t2;
-        if (P1[j] !== UNSEEN) continue;
+        if (table[j] !== unseen) continue;
         push(j, d + 1);
-        const stab = FS_STAB[c2];
+        const stab = stabOf[c2];
         if (stab !== 1) for (let s = 1; s < 16; s++) if (stab & (1 << s)) {
           const j2 = c2 * N_TWIST + TWIST_CONJ[t2 * 16 + s];
-          if (P1[j2] === UNSEEN) push(j2, d + 1);
+          if (table[j2] === unseen) push(j2, d + 1);
         }
       }
     }
-    log('phase-1 depth', d + 1, nNext);
     [front, next] = [next, front]; nFront = nNext;
   }
 }
+symBfs(P1, N_CLASS, FS_REP_MOVE, FS_STAB, FS_CLASS[sliceOf(IDENT) * N_FLIP + flipOf(IDENT)], P1_EXACT, UNSEEN);
 log('phase-1 table ready');
 
 // ---------------------------------------------------------------- facelets in
@@ -294,6 +300,35 @@ const CPSP = p2Table((a, j) => CP_MOVE[a * 18 + P2_MOVES[j]]);
 const EPSP = p2Table((a, j) => EP_MOVE[a * 10 + j]);
 log('phase-2 tables ready');
 
+// ---------------------------------------------------------------- corners: exact distance of (corner perm, twist)
+// Up to the 16 symmetries as FlipUDSlice is: CP_CLASS[cp] = class << 4 | s, s^-1 cp s the class's representative.
+const CP_CLASS = new Uint32Array(N_PERM8).fill(0xffffffff), CP_REP = [], CP_STAB = [];
+{
+  const c = blank();
+  for (let raw = 0; raw < N_PERM8; raw++) {
+    if (CP_CLASS[raw] !== 0xffffffff) continue;
+    const cls = CP_REP.length;
+    CP_REP.push(raw);
+    const p = permUnrank(raw, 8);
+    for (let i = 0; i < 8; i++) c.cp[i] = p[i];
+    let stab = 0;
+    for (let s = 0; s < 16; s++) {
+      const r2 = permRank(conj(c, s).cp, 0, 8);
+      if (r2 === raw) stab |= 1 << s;
+      if (CP_CLASS[r2] === 0xffffffff) CP_CLASS[r2] = (cls << 4) | SYM_INV[s];
+    }
+    CP_STAB.push(stab);
+  }
+}
+const N_CP_CLASS = CP_REP.length;
+const CP_REP_MOVE = new Uint32Array(N_CP_CLASS * 18);
+for (let cls = 0; cls < N_CP_CLASS; cls++) for (let m = 0; m < 18; m++) CP_REP_MOVE[cls * 18 + m] = CP_CLASS[CP_MOVE[CP_REP[cls] * 18 + m]];
+// Exact up to 8 moves, 9 beyond: it prunes only where few moves are left, and the deep levels cost the most to build.
+const CORNERS = new Uint8Array(N_CP_CLASS * N_TWIST).fill(9);
+symBfs(CORNERS, N_CP_CLASS, CP_REP_MOVE, CP_STAB, CP_CLASS[0], 8, 9);
+const cornerH = (cp, tw) => { const v = CP_CLASS[cp]; return CORNERS[(v >>> 4) * N_TWIST + TWIST_CONJ[tw * 16 + (v & 15)]]; };
+log('corner table ready', N_CP_CLASS);
+
 // ---------------------------------------------------------------- two-phase search
 // The cube is searched in six views: each of the three axes, of the cube and of its inverse. A solution's last moves
 // that lie in <U,D,R2,L2,F2,B2> are phase 2, the rest phase 1; trying every phase-1 length up to the target makes the
@@ -353,35 +388,57 @@ function record(n1, n2) {
   target = moves.length - 1;
   log('    found', moves.length, 'view', view.axis, view.inverse, 'phase-1', n1, 'nodes', nodes);
 }
-function phase1(tw, f, sl, cp, ply, rem, lastFace) {
+// A phase-1 node: its own axis (tw, f, sl) must reach the subgroup in rem moves, and the other two axes' phase-1
+// distances bound the whole rest of the solution, which must fit in target - ply.
+// Each axis carries its twist and its FlipUDSlice symmetry coordinate v = class << 4 | s, where s^-1 x s has the
+// class's representative FlipUDSlice; a move m on x is move s^-1 m s on that conjugate, so all 18 children read
+// one row of FS_REP_MOVE, and the table entry is the one random memory access a child costs.
+function phase1(tw, v, t1, v1, t2, v2, cp, ply, rem, lastFace) {
   if (rem === 0) { finishPhase1(cp, ply, lastFace); return; }
   if (++nodes > nodeLimit) { aborted = true; return; }
+  const left = target - ply - 1; // moves left after this one, phase 2 included
+  const tw18 = tw * 18, row = (v >>> 4) * 18, s = v & 15, mc = s * 18, ms = s * 16;
   for (let m = 0; m < 18; m++) {
     const face = (m / 3) | 0;
     if (face === lastFace || face === lastFace - 3) { m += 2; continue; }
     if (rem === 1 && H_MOVE[m]) continue; // phase 1 ends on a move outside <U,D,R2,L2,F2,B2>
-    const a = TWIST_MOVE[tw * 18 + m], b = FLIP_MOVE[f * 18 + m], c = SLICE_MOVE[sl * 18 + m];
-    if (p1h(a, b, c) >= rem) continue;
+    const a = TWIST_MOVE[tw18 + m], w = FS_REP_MOVE[row + MOVE_CONJ_T[mc + m]], sw = SYM_MUL[ms + (w & 15)];
+    if (P1[(w >>> 4) * N_TWIST + TWIST_CONJ[a * 16 + sw]] >= rem) continue;
+    const c = CP_MOVE[cp * 18 + m];
+    if (cornerH(c, a) > left) continue;
+    const m1 = AX1[m], a1 = TWIST_MOVE[t1 * 18 + m1], w1 = FS_REP_MOVE[(v1 >>> 4) * 18 + MOVE_CONJ_T[(v1 & 15) * 18 + m1]];
+    const sw1 = SYM_MUL[(v1 & 15) * 16 + (w1 & 15)];
+    if (P1[(w1 >>> 4) * N_TWIST + TWIST_CONJ[a1 * 16 + sw1]] > left) continue;
+    const m2 = AX2[m], a2 = TWIST_MOVE[t2 * 18 + m2], w2 = FS_REP_MOVE[(v2 >>> 4) * 18 + MOVE_CONJ_T[(v2 & 15) * 18 + m2]];
+    const sw2 = SYM_MUL[(v2 & 15) * 16 + (w2 & 15)];
+    if (P1[(w2 >>> 4) * N_TWIST + TWIST_CONJ[a2 * 16 + sw2]] > left) continue;
     path1[ply] = m;
-    phase1(a, b, c, CP_MOVE[cp * 18 + m], ply + 1, rem - 1, face);
+    phase1(a, (w & ~15) | sw, a1, (w1 & ~15) | sw1, a2, (w2 & ~15) | sw2, c, ply + 1, rem - 1, face);
     if (aborted || ply + rem > target) return;
   }
 }
+const AX1 = Uint8Array.from(AXIS_MOVE[1]), AX2 = Uint8Array.from(AXIS_MOVE[2]);
+const MOVE_CONJ_T = Uint8Array.from(MOVE_CONJ.flat());
+// SYM_MUL[s * 16 + t]: the symmetry s t (conjugating by s, then by t).
+const SYM_MUL = Uint8Array.from(SYM.flatMap((a) => SYM.map((b) => SYM.findIndex((c) => same(c, mul(a, b))))));
 // The shortest solution found within budget nodes (and whether it is proven optimal).
 function solve(cube, budget) {
   if (same(cube, IDENT)) return { moves: [], optimal: true };
   const views = [];
   for (const inverse of [false, true]) for (let axis = 0; axis < 3; axis++) {
-    const y = toAxis(inverse ? invert(cube) : cube, axis);
-    views.push({ axis, inverse, cube: y, tw: twistOf(y), f: flipOf(y), sl: sliceOf(y), cp: permRank(y.cp, 0, 8) });
+    const y = toAxis(inverse ? invert(cube) : cube, axis), y1 = toAxis(y, 1), y2 = toAxis(y, 2);
+    const fsv = (c) => FS_CLASS[sliceOf(c) * N_FLIP + flipOf(c)];
+    views.push({ axis, inverse, cube: y, cp: permRank(y.cp, 0, 8),
+      co: [twistOf(y), fsv(y), twistOf(y1), fsv(y1), twistOf(y2), fsv(y2)], h: p1h(twistOf(y), flipOf(y), sliceOf(y)) });
   }
   nodes = 0; nodeLimit = budget; aborted = false; best = null; target = 30;
   let d = 0;
   for (; d <= target && !aborted; d++) {
     for (const v of views) {
-      if (p1h(v.tw, v.f, v.sl) > d) continue;
+      const c = v.co;
+      if (v.h > d) continue;
       view = v;
-      phase1(v.tw, v.f, v.sl, v.cp, 0, d, -9);
+      phase1(c[0], c[1], c[2], c[3], c[4], c[5], v.cp, 0, d, -9);
       if (aborted || d > target) break;
     }
     log('  phase-1 depth', d, 'done, nodes', nodes, 'best', best && best.length);

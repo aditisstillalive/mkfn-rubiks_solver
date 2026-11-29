@@ -30,7 +30,7 @@ for (let k = 0; k < sets; k++) {
   const out = join(work, 'out'), scores = join(work, 'scores');
   mkdirSync(out, { recursive: true }); mkdirSync(scores, { recursive: true });
   const t0 = process.hrtime.bigint();
-  run(join(ROOT, 'main.ts'), { MAKEFUN_INPUT_DIR: input, MAKEFUN_OUTPUT_DIR: out });
+  run(process.env.BENCH_BOT ?? join(ROOT, 'main.ts'), { MAKEFUN_INPUT_DIR: input, MAKEFUN_OUTPUT_DIR: out });
   const secs = Number(process.hrtime.bigint() - t0) / 1e9;
   run(join(KIT, 'program/scorer/score.ts'), { MAKEFUN_OUTPUT_DIR: out, MAKEFUN_REFERENCE_DIR: ref, MAKEFUN_SCORES_DIR: scores });
   const s = JSON.parse(readFileSync(join(scores, 'scores.json'), 'utf8'));
