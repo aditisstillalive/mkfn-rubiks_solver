@@ -12,7 +12,8 @@ const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const practice = process.argv.includes('--practice');
 const sets = practice ? 1 : Number(args[0] ?? 3), first = Number(args[1] ?? 1);
 const work = join(tmpdir(), 'rubiks-bench');
-const run = (file, env) => execFileSync('node', [file], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+const run = (file, env, extra = []) => execFileSync('node', [file, ...extra], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+const botArgs = (process.env.BENCH_ARGS ?? '').split(' ').filter(Boolean); // e.g. "--budget=2e7 --debug"
 let total = 0;
 const lens = [];
 for (let k = 0; k < sets; k++) {
@@ -30,7 +31,7 @@ for (let k = 0; k < sets; k++) {
   const out = join(work, 'out'), scores = join(work, 'scores');
   mkdirSync(out, { recursive: true }); mkdirSync(scores, { recursive: true });
   const t0 = process.hrtime.bigint();
-  run(process.env.BENCH_BOT ?? join(ROOT, 'main.ts'), { MAKEFUN_INPUT_DIR: input, MAKEFUN_OUTPUT_DIR: out });
+  run(process.env.BENCH_BOT ?? join(ROOT, 'main.ts'), { MAKEFUN_INPUT_DIR: input, MAKEFUN_OUTPUT_DIR: out }, botArgs);
   const secs = Number(process.hrtime.bigint() - t0) / 1e9;
   run(join(KIT, 'program/scorer/score.ts'), { MAKEFUN_OUTPUT_DIR: out, MAKEFUN_REFERENCE_DIR: ref, MAKEFUN_SCORES_DIR: scores });
   const s = JSON.parse(readFileSync(join(scores, 'scores.json'), 'utf8'));

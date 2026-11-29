@@ -7,7 +7,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const DEBUG = !!process.env.SOLVER_DEBUG;
+const DEBUG = process.argv.includes('--debug');
 const log = (...a) => { if (DEBUG) console.error(...a); };
 
 // ---------------------------------------------------------------- geometry
@@ -393,27 +393,34 @@ function record(n1, n2) {
 // Each axis carries its twist and its FlipUDSlice symmetry coordinate v = class << 4 | s, where s^-1 x s has the
 // class's representative FlipUDSlice; a move m on x is move s^-1 m s on that conjugate, so all 18 children read
 // one row of FS_REP_MOVE, and the table entry is the one random memory access a child costs.
-function phase1(tw, v, t1, v1, t2, v2, cp, ply, rem, lastFace) {
+// h0, hc, h1, h2 bound the node's own-axis, corner and other-axis distances from above. A move changes each by at
+// most one, so a child whose bound already passes needs no table access; it inherits the bound plus one.
+function phase1(tw, v, t1, v1, t2, v2, cp, ply, rem, lastFace, h0, hc, h1, h2) {
   if (rem === 0) { finishPhase1(cp, ply, lastFace); return; }
   if (++nodes > nodeLimit) { aborted = true; return; }
   const left = target - ply - 1; // moves left after this one, phase 2 included
   const tw18 = tw * 18, row = (v >>> 4) * 18, s = v & 15, mc = s * 18, ms = s * 16;
+  const free0 = h0 + 1 < rem, freec = hc < left, free1 = h1 < left, free2 = h2 < left;
   for (let m = 0; m < 18; m++) {
     const face = (m / 3) | 0;
     if (face === lastFace || face === lastFace - 3) { m += 2; continue; }
     if (rem === 1 && H_MOVE[m]) continue; // phase 1 ends on a move outside <U,D,R2,L2,F2,B2>
     const a = TWIST_MOVE[tw18 + m], w = FS_REP_MOVE[row + MOVE_CONJ_T[mc + m]], sw = SYM_MUL[ms + (w & 15)];
-    if (P1[(w >>> 4) * N_TWIST + TWIST_CONJ[a * 16 + sw]] >= rem) continue;
+    const g0 = free0 ? h0 + 1 : P1[(w >>> 4) * N_TWIST + TWIST_CONJ[a * 16 + sw]];
+    if (g0 >= rem) continue;
     const c = CP_MOVE[cp * 18 + m];
-    if (cornerH(c, a) > left) continue;
+    const gc = freec ? hc + 1 : cornerH(c, a);
+    if (gc > left) continue;
     const m1 = AX1[m], a1 = TWIST_MOVE[t1 * 18 + m1], w1 = FS_REP_MOVE[(v1 >>> 4) * 18 + MOVE_CONJ_T[(v1 & 15) * 18 + m1]];
     const sw1 = SYM_MUL[(v1 & 15) * 16 + (w1 & 15)];
-    if (P1[(w1 >>> 4) * N_TWIST + TWIST_CONJ[a1 * 16 + sw1]] > left) continue;
+    const g1 = free1 ? h1 + 1 : P1[(w1 >>> 4) * N_TWIST + TWIST_CONJ[a1 * 16 + sw1]];
+    if (g1 > left) continue;
     const m2 = AX2[m], a2 = TWIST_MOVE[t2 * 18 + m2], w2 = FS_REP_MOVE[(v2 >>> 4) * 18 + MOVE_CONJ_T[(v2 & 15) * 18 + m2]];
     const sw2 = SYM_MUL[(v2 & 15) * 16 + (w2 & 15)];
-    if (P1[(w2 >>> 4) * N_TWIST + TWIST_CONJ[a2 * 16 + sw2]] > left) continue;
+    const g2 = free2 ? h2 + 1 : P1[(w2 >>> 4) * N_TWIST + TWIST_CONJ[a2 * 16 + sw2]];
+    if (g2 > left) continue;
     path1[ply] = m;
-    phase1(a, (w & ~15) | sw, a1, (w1 & ~15) | sw1, a2, (w2 & ~15) | sw2, c, ply + 1, rem - 1, face);
+    phase1(a, (w & ~15) | sw, a1, (w1 & ~15) | sw1, a2, (w2 & ~15) | sw2, c, ply + 1, rem - 1, face, g0, gc, g1, g2);
     if (aborted || ply + rem > target) return;
   }
 }
@@ -423,13 +430,14 @@ const MOVE_CONJ_T = Uint8Array.from(MOVE_CONJ.flat());
 const SYM_MUL = Uint8Array.from(SYM.flatMap((a) => SYM.map((b) => SYM.findIndex((c) => same(c, mul(a, b))))));
 // The shortest solution found within budget nodes (and whether it is proven optimal).
 function solve(cube, budget) {
-  if (same(cube, IDENT)) return { moves: [], optimal: true };
+  if (same(cube, IDENT)) return { moves: [], optimal: true, nodes: 0 };
   const views = [];
   for (const inverse of [false, true]) for (let axis = 0; axis < 3; axis++) {
     const y = toAxis(inverse ? invert(cube) : cube, axis), y1 = toAxis(y, 1), y2 = toAxis(y, 2);
     const fsv = (c) => FS_CLASS[sliceOf(c) * N_FLIP + flipOf(c)];
     views.push({ axis, inverse, cube: y, cp: permRank(y.cp, 0, 8),
-      co: [twistOf(y), fsv(y), twistOf(y1), fsv(y1), twistOf(y2), fsv(y2)], h: p1h(twistOf(y), flipOf(y), sliceOf(y)) });
+      co: [twistOf(y), fsv(y), twistOf(y1), fsv(y1), twistOf(y2), fsv(y2)], h: p1h(twistOf(y), flipOf(y), sliceOf(y)),
+      hc: cornerH(permRank(y.cp, 0, 8), twistOf(y)), h1: p1h(twistOf(y1), flipOf(y1), sliceOf(y1)), h2: p1h(twistOf(y2), flipOf(y2), sliceOf(y2)) });
   }
   nodes = 0; nodeLimit = budget; aborted = false; best = null; target = 30;
   let d = 0;
@@ -438,7 +446,7 @@ function solve(cube, budget) {
       const c = v.co;
       if (v.h > d) continue;
       view = v;
-      phase1(c[0], c[1], c[2], c[3], c[4], c[5], v.cp, 0, d, -9);
+      phase1(c[0], c[1], c[2], c[3], c[4], c[5], v.cp, 0, d, -9, v.h, v.hc, v.h1, v.h2);
       if (aborted || d > target) break;
     }
     log('  phase-1 depth', d, 'done, nodes', nodes, 'best', best && best.length);
@@ -447,15 +455,20 @@ function solve(cube, budget) {
 }
 
 // ---------------------------------------------------------------- main
-const BUDGET = Number(process.env.SOLVER_BUDGET ?? 3e6);
+// The whole set shares one budget of search nodes (about 25 s on a 2016 laptop core, well inside the 60 s wall); each
+// cube gets an equal share of what is left, so one proven optimal early leaves more for the rest.
+const flag = (name) => { const a = process.argv.find((x) => x.startsWith('--' + name + '=')); return a ? Number(a.split('=')[1]) : null; };
+let budgetLeft = flag('budget') ?? 28e6;
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(I).filter((d) => /^i\d{3}$/.test(d)).sort();
-for (const id of ids) {
+for (let k = 0; k < ids.length; k++) {
+  const id = ids[k];
   let text = '';
   try {
     const cube = parseFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
-    const r = solve(cube, BUDGET);
+    const r = solve(cube, Math.floor(budgetLeft / (ids.length - k)));
+    budgetLeft -= Math.min(r.nodes, budgetLeft);
     let c = cube;
     for (const m of r.moves) c = mul(c, MOVE[m]);
     if (!same(c, IDENT)) throw new Error('solution does not solve');
