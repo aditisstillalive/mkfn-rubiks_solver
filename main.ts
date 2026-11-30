@@ -493,7 +493,7 @@ const share = (list, total) => {
 };
 share(states.filter((s) => s), Math.floor(BUDGET * FIRST_PASS));
 const open = () => states.filter((s) => s && !s.done);
-share(open().filter((s) => s.best.length >= LONG), Math.floor(left * 0.5));
+share(open().filter((s) => !s.best || s.best.length >= LONG), Math.floor(left * 0.5));
 share(open(), left);
 for (const s of states) while (s && !s.best) run(s, 1e5); // never left without an answer (a first one takes far less)
 for (let k = 0; k < ids.length; k++) {
