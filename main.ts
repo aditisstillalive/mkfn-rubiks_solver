@@ -475,12 +475,12 @@ let resumeLen = 0, stopLen = 0; // the path back to the node where a run stopped
 const FULL_MARKS = 14; // the lowest par: a solution this short earns every point
 
 // ---------------------------------------------------------------- main
-// The whole set shares one budget of search nodes (about 25 s on a 2016 laptop core, well inside the 60 s wall). The
+// The whole set shares one budget of search nodes (about 21 s on a 2016 laptop core, well inside the 60 s wall). The
 // first pass gives every cube an even share of 70% of it; the second gives the rest to the cubes that can still
 // gain, those whose best is surely above the scramble's length (over 18 moves) first. (On 200 drawn cubes: one even
 // pass 792,758; this 794,900.) The flags are for local experiments; the grader passes none.
 const flag = (name) => { const a = process.argv.find((x) => x.startsWith('--' + name + '=')); return a ? Number(a.split('=')[1]) : null; };
-const BUDGET = flag('budget') ?? 28e6, FIRST_PASS = flag('first') ?? 0.7, LONG = flag('long') ?? 19;
+const BUDGET = flag('budget') ?? 23e6, FIRST_PASS = flag('first') ?? 0.7, LONG = flag('long') ?? 19;
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(I).filter((d) => /^i\d{3}$/.test(d)).sort();

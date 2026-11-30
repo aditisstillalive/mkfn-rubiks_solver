@@ -21,7 +21,7 @@ half-turn-metric solution it finds to `/output/iNNN/solution.txt`.
   the other two axes and the corner table; a move changes each of these distances by at most one, so a child whose
   inherited bound already passes skips the table. Each find lowers the target by one.
 * **Budget.** Work is counted in search nodes, never by the clock, so both executions write the same bytes. The set
-  shares 28 M nodes (about 26 s on a 2016 laptop core). A first pass gives every cube an even share of 70%; the rest
+  shares 23 M nodes (about 21 s on a 2016 laptop core). A first pass gives every cube an even share of 70%; the rest
   goes to cubes still over 18 moves (surely above their scramble's length), then to every cube not yet finished.
   A cube's search stops and resumes exactly where it was. A solution of 14 moves or fewer earns full marks whatever
   the par, so the search stops there.
@@ -35,10 +35,10 @@ gives the practice score below and reproduces byte for byte.
 | | practice | 20 drawn sets, seeds 101-120 (mean) |
 |---|---|---|
 | house baseline (two-phase 1.0.0) | 564,967 | 586,238 |
-| this entry | 822,408 | 794,900 |
+| this entry | 822,408 | 790,395 |
 
-Over those 200 cubes, solution length minus scramble length: -4: 1, -3: 2, -2: 6, -1: 18, 0: 90, +1: 47, +2: 21,
-+3: 15. Run time: mean 26.0 s, at most 28.9 s per set.
+Over those 200 cubes, solution length minus scramble length: -4: 1, -3: 2, -2: 5, -1: 19, 0: 84, +1: 47, +2: 26,
++3: 16. Run time: mean 21.3 s, at most 24.3 s per set; peak memory 251 MB.
 
 ## Licence
 
