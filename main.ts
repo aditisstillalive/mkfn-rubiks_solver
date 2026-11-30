@@ -385,6 +385,7 @@ function finishPhase1(cp, n, lastFace) {
 function record(n1, n2) {
   let moves = [...path1.subarray(0, n1), ...path2.subarray(0, n2)].map((y) => AXIS_BACK[view.axis][y]);
   if (view.inverse) moves = moves.reverse().map((m) => m - (m % 3) + 2 - (m % 3));
+  if (!solves(searching.cube, moves)) { log('    rejected an invalid candidate of', moves.length); return; } // never replaces a valid best
   best = moves;
   target = moves.length <= FULL_MARKS ? -1 : moves.length - 1;
   log('    found', moves.length, 'view', view.axis, view.inverse, 'phase-1', n1, 'nodes', nodes);
@@ -446,26 +447,43 @@ function prepare(cube) {
       hc: cornerH(permRank(y.cp, 0, 8), twistOf(y)), h1: p1h(twistOf(y1), flipOf(y1), sliceOf(y1)), h2: p1h(twistOf(y2), flipOf(y2), sliceOf(y2)) });
   }
   const solved = same(cube, IDENT);
-  return { cube, views, d: 0, vi: 0, best: solved ? [] : null, target: 30, done: solved, nodes: 0, resume: NO_PATH };
+  // Until a first solution exists the target is NO_TARGET, above any two-phase solution (phase 1 needs at most 12
+  // moves, phase 2 at most 18), so the search cannot end without one.
+  return { cube, views, d: 0, vi: 0, best: solved ? [] : null, target: NO_TARGET, done: solved, nodes: 0, resume: NO_PATH };
 }
+const NO_TARGET = 30;
+// Whether moves take cube to solved.
+function solves(cube, moves) {
+  let c = cube;
+  for (const m of moves) c = mul(c, MOVE[m]);
+  return same(c, IDENT);
+}
+let searching = null; // the state run() is searching, whose cube record() checks candidates against
 // Searches st for at most budget nodes; done once the search is complete (its best proven optimal) or its best is
 // short enough to score in full whatever the par.
 function run(st, budget) {
-  nodes = 0; nodeLimit = budget; aborted = false; best = st.best; target = st.target;
-  while (!st.done) {
-    if (st.d > target) { st.done = true; break; }
-    const v = st.views[st.vi], c = v.co;
-    if (v.h <= st.d) {
-      view = v;
-      resumePath.set(st.resume); resumeLen = st.resume.length;
-      phase1(c[0], c[1], c[2], c[3], c[4], c[5], v.cp, 0, st.d, -9, v.h, v.hc, v.h1, v.h2);
-      resumeLen = 0;
-      st.resume = aborted ? path1.slice(0, stopLen) : NO_PATH;
-      if (aborted) break;
+  if (!(budget > 0)) return 0;
+  nodes = 0; nodeLimit = budget; aborted = false; best = st.best; target = st.target; searching = st;
+  try {
+    while (!st.done) {
+      if (st.d > target) { st.done = true; break; }
+      const v = st.views[st.vi], c = v.co;
+      if (v.h <= st.d) {
+        view = v;
+        resumePath.set(st.resume); resumeLen = st.resume.length;
+        try {
+          phase1(c[0], c[1], c[2], c[3], c[4], c[5], v.cp, 0, st.d, -9, v.h, v.hc, v.h1, v.h2);
+        } finally {
+          resumeLen = 0;
+        }
+        st.resume = aborted ? path1.slice(0, stopLen) : NO_PATH;
+        if (aborted) break;
+      }
+      if (++st.vi === st.views.length) { log('  phase-1 depth', st.d, 'done, nodes', st.nodes + nodes, 'best', best && best.length); st.vi = 0; st.d++; }
     }
-    if (++st.vi === st.views.length) { log('  phase-1 depth', st.d, 'done, nodes', st.nodes + nodes, 'best', best && best.length); st.vi = 0; st.d++; }
+  } finally {
+    st.best = best; st.target = target; // best is only ever a checked solution
   }
-  st.best = best; st.target = target;
   const used = Math.min(nodes, budget);
   st.nodes += used;
   return used;
@@ -479,32 +497,58 @@ const FULL_MARKS = 14; // the lowest par: a solution this short earns every poin
 // first pass gives every cube an even share of 70% of it; the second gives the rest to the cubes that can still
 // gain, those whose best is surely above the scramble's length (over 18 moves) first. (On 200 drawn cubes: one even
 // pass 792,758; this 794,900.) The flags are for local experiments; the grader passes none.
-const flag = (name) => { const a = process.argv.find((x) => x.startsWith('--' + name + '=')); return a ? Number(a.split('=')[1]) : null; };
-const BUDGET = flag('budget') ?? 23e6, FIRST_PASS = flag('first') ?? 0.7, LONG = flag('long') ?? 19;
+// A flag that is absent or not a number takes its default.
+const flag = (name, dflt) => {
+  const a = process.argv.find((x) => x.startsWith('--' + name + '='));
+  const x = a ? Number(a.slice(name.length + 3)) : NaN;
+  return Number.isFinite(x) ? x : dflt;
+};
+const BUDGET = flag('budget', 23e6), LONG = flag('long', 19);
+const FIRST_PASS = Math.min(1, flag('first', 0.7) > 0 ? flag('first', 0.7) : 0.7); // in (0, 1]
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(I).filter((d) => /^i\d{3}$/.test(d)).sort();
 const states = ids.map((id) => {
-  try { return prepare(parseFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim())); } catch (e) { log(id, 'unreadable', e); return null; }
+  try { return { id, ...prepare(parseFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim())) }; } catch (e) { log(id, 'unreadable', e); return null; }
 });
+// An instance's answer file: its best checked solution, or an empty line when it has none.
+function writeAnswer(id, s) {
+  const text = s && s.best && solves(s.cube, s.best) ? s.best.map((m) => MOVE_NAME[m]).join(' ') : '';
+  mkdirSync(join(O, id), { recursive: true });
+  writeFileSync(join(O, id, 'solution.txt'), text + '\n');
+}
+// One run of a cube's search that cannot take the set down: a throw is logged and ends that cube's search with the
+// best it had. Each new best is written at once, so a cut-off run still leaves every answer found so far.
+function attempt(s, budget) {
+  const before = s.best;
+  let used = 0;
+  try {
+    used = run(s, budget);
+  } catch (e) {
+    log(s.id, 'search failed', e);
+    s.done = true;
+    used = Math.max(0, Math.min(nodes, budget));
+  }
+  if (s.best && s.best !== before) {
+    try { writeAnswer(s.id, s); } catch (e) { log(s.id, 'write failed', e); }
+  }
+  return used;
+}
 let left = BUDGET;
 const share = (list, total) => {
-  for (let k = 0; k < list.length; k++) { const u = run(list[k], Math.floor(total / (list.length - k))); total -= u; left -= u; }
+  for (let k = 0; k < list.length; k++) { const u = attempt(list[k], Math.floor(total / (list.length - k))); total -= u; left -= u; }
 };
 share(states.filter((s) => s), Math.floor(BUDGET * FIRST_PASS));
 const open = () => states.filter((s) => s && !s.done);
 share(open().filter((s) => !s.best || s.best.length >= LONG), Math.floor(left * 0.5));
 share(open(), left);
-for (const s of states) while (s && !s.best) run(s, 1e5); // never left without an answer (a first one takes far less)
+for (const s of states) while (s && !s.best && !s.done) attempt(s, 1e5); // never left without an answer (a first one takes far less)
 for (let k = 0; k < ids.length; k++) {
   const id = ids[k], s = states[k];
-  let text = '';
-  if (s) {
-    let c = s.cube;
-    for (const m of s.best) c = mul(c, MOVE[m]);
-    if (same(c, IDENT)) text = s.best.map((m) => MOVE_NAME[m]).join(' ');
-    log(id, s.best.length, s.done ? 'done' : '', s.nodes, same(c, IDENT) ? '' : 'NOT SOLVED');
+  try {
+    if (s) log(id, s.best ? s.best.length : 'none', s.done ? 'done' : '', s.nodes);
+    writeAnswer(id, s);
+  } catch (e) {
+    log(id, 'write failed', e);
   }
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), text + '\n');
 }
